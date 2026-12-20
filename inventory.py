@@ -8,6 +8,7 @@ import sqlite3
 from datetime import datetime
 
 DB = 'inventory.db'
+SEARCH_FIELDS = ("identifier", "description", "last_updated_by")
 
 # === DATABASE LOGIC ===
 def init_db():
@@ -37,6 +38,8 @@ def init_db():
     conn.close()
 
 def get_product_by(field, value):
+    if field not in SEARCH_FIELDS:
+        raise ValueError("Choose a supported search field")
     conn = sqlite3.connect(DB)
     c = conn.cursor()
     query = f"SELECT * FROM products WHERE {field} = ?"
@@ -124,7 +127,8 @@ def start_gui():
     field_var = tk.StringVar(value="identifier")
 
     ttk.Entry(search_frame, textvariable=search_var, width=30).grid(row=0, column=0, padx=5)
-    ttk.Combobox(search_frame, textvariable=field_var, values=["identifier", "description", "last_updated_by"], width=18).grid(row=0, column=1)
+    ttk.Combobox(search_frame, textvariable=field_var, values=SEARCH_FIELDS,
+                 state="readonly", width=18).grid(row=0, column=1)
 
     result_text = tk.StringVar()
     result_label = ttk.Label(root, textvariable=result_text, foreground="blue", font=('Arial', 11), wraplength=600, justify="left")
@@ -143,24 +147,49 @@ def start_gui():
     ttk.Label(action_frame, text="Updated By:").grid(row=1, column=0)
     ttk.Entry(action_frame, textvariable=person_var, width=20).grid(row=1, column=1)
 
-    def perform_search():
+    selected_id = None
+    has_searched = False
+
+    def clear_selection(*_):
+        nonlocal selected_id
+        selected_id = None
         result_text.set("")
-        pid = search_var.get().strip()
-        field = field_var.get()
-        if not pid:
+        log_box.delete('1.0', tk.END)
+
+    def perform_search(field, value):
+        nonlocal selected_id, has_searched
+        has_searched = True
+        clear_selection()
+        if not value:
             return messagebox.showwarning("Input", "Enter a value to search")
-        row = get_product_by(field, pid)
+        try:
+            row = get_product_by(field, value)
+        except ValueError as error:
+            return messagebox.showwarning("Input", str(error))
         if row:
+            selected_id = row[1]
             result_text.set(f"🆔: {row[1]}\n📦: {row[2]}\nQty: {row[3]}\n👤: {row[4]}")
         else:
             result_text.set("Product not found")
 
+    def action_identifier():
+        # After the first search, edits require a new match even in ID mode.
+        if not has_searched and field_var.get() == "identifier":
+            pid = search_var.get().strip()
+        else:
+            pid = selected_id
+        if not pid:
+            messagebox.showwarning("Input", "Search for a product first")
+        return pid
+
     def update_and_log():
-        pid = search_var.get().strip()
+        pid = action_identifier()
+        if not pid:
+            return
         delta = delta_var.get().strip()
         user = person_var.get().strip()
 
-        if not (pid and delta and user):
+        if not (delta and user):
             return messagebox.showerror("Missing Info", "All fields required")
 
         try:
@@ -169,20 +198,24 @@ def start_gui():
             return messagebox.showerror("Invalid Input", "Stock change must be a number")
 
         if update_stock(pid, delta, user):
-            perform_search()
+            # The old last_updated_by filter may now match a different product.
+            perform_search("identifier", pid)
             messagebox.showinfo("Success", f"Stock updated for {pid}")
         else:
             messagebox.showerror("Failed", f"Update failed for {pid} (maybe not enough stock?)")
 
-    ttk.Button(root, text="Search", command=perform_search).pack()
+    ttk.Button(root, text="Search", command=lambda: perform_search(
+        field_var.get(), search_var.get().strip())).pack()
     ttk.Button(root, text="Update Stock", command=update_and_log).pack(pady=10)
 
     # --- Logs Section ---
     log_box = tk.Text(root, height=10, width=85)
     log_box.pack(pady=10)
+    search_var.trace_add("write", clear_selection)
+    field_var.trace_add("write", clear_selection)
 
     def show_logs():
-        pid = search_var.get().strip()
+        pid = action_identifier()
         if not pid:
             return
         logs = get_logs(pid)
